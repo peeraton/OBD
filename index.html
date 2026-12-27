@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BYD Atto 3 Battery</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#111;color:#eee}
+button,input{font-size:16px;padding:10px;border-radius:8px;border:1px solid #555;background:#222;color:#eee}
+button{margin:0 4px 8px 0}
+input{width:60%}
+pre{background:#000;padding:10px;height:220px;overflow:auto;white-space:pre-wrap;font-size:12px}
+#volt{font-size:40px;margin:8px 0}
+#cells{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:4px}
+.c{background:#1d3b2a;border-radius:6px;padding:6px;text-align:center;font-size:12px}
+.low{background:#5a1f1f}
+</style>
+</head>
+<body>
+<h2>BYD Atto 3 Battery</h2>
+<button id="conn">เชื่อมต่อ Bluetooth</button>
+<button id="read">อ่านแรงดัน 12V</button>
+<button id="byd">อ่านเซลล์ต่ำสุด/สูงสุด (ทดลอง)</button>
+<div id="volt">-- V</div>
+<input id="cmd" placeholder="คำสั่ง เช่น 0100">
+<button id="send">ส่ง</button>
+<pre id="log"></pre>
+<div id="note"></div>
+<div id="cells"></div>
+<script>
+const SERVICES=[0xfff0,0xffe0,0x18f0,'e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+const $=id=>document.getElementById(id);
+let tx=null,buffer='',waiting=null,queue=Promise.resolve();
+const log=t=>{$('log').textContent+=t+'\n';$('log').scrollTop=1e9};
+
+async function connect(){
+  if(!navigator.bluetooth) throw Error('เบราว์เซอร์นี้ไม่รองรับ Web Bluetooth');
+  const device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+  device.addEventListener('gattserverdisconnected',()=>{tx=null;log('หลุดการเชื่อมต่อ')});
+  const server=await device.gatt.connect();
+  let rx=null;tx=null;
+  for(const s of await server.getPrimaryServices()){
+    const chars=await s.getCharacteristics();
+    const n=chars.find(c=>c.properties.notify||c.properties.indicate);
+    const w=chars.find(c=>c.properties.write||c.properties.writeWithoutResponse);
+    if(n&&w){rx=n;tx=w;break}
+  }
+  if(!tx) throw Error('ไม่พบช่องรับส่งข้อมูลของอะแดปเตอร์');
+  await rx.startNotifications();
+  rx.addEventListener('characteristicvaluechanged',e=>{
+    buffer+=new TextDecoder().decode(e.target.value);
+    if(buffer.includes('>')&&waiting){waiting(buffer.replace('>','').trim());waiting=null;buffer=''}
+  });
+  log('เชื่อมต่อ '+device.name);
+  for(const c of ['ATZ','ATE0','ATL0','ATSP0']) await send(c);
+}
+
+// ส่งทีละคำสั่ง รอเครื่องหมาย > ก่อนส่งคำสั่งถัดไป
+function send(cmd){
+  const job=queue.then(async()=>{
+    if(!tx) throw Error('ยังไม่ได้เชื่อมต่อ');
+    buffer='';
+    let timer;
+    const reply=new Promise((ok,fail)=>{
+      waiting=ok;
+      timer=setTimeout(()=>{waiting=null;fail(Error('หมดเวลารอ: '+cmd))},10000);
+    });
+    reply.catch(()=>{});
+    const data=new TextEncoder().encode(cmd+'\r');
+    if(tx.properties.write) await tx.writeValueWithResponse(data);
+    else await tx.writeValueWithoutResponse(data);
+    const r=await reply;clearTimeout(timer);
+    log('> '+cmd+'\n'+r);
+    return r;
+  });
+  queue=job.catch(()=>{});
+  return job;
+}
+
+// หมายเลข DID อ้างอิงจากโครงการ Battery-Emulator (ยังไม่ได้ทดสอบกับรถจริง)
+// โมดูล 1 เริ่มที่ 0x016C และโมดูลถัดไปห่างกัน 8
+async function readDid(did){
+  const hex=did.toString(16).toUpperCase().padStart(4,'0');
+  const r=(await send('22'+hex)).replace(/\s/g,'').toUpperCase();
+  const i=r.indexOf('62'+hex);
+  if(i<0) return null;
+  const bytes=r.slice(i+6).match(/[0-9A-F]{2}/g);
+  return bytes?bytes.map(x=>parseInt(x,16)):null;
+}
+// ค่าหลายไบต์เรียงแบบ little-endian
+const num=(b,n)=>b?b.slice(0,n).reduce((v,x,i)=>v+x*256**i,0):null;
+const volts=mv=>mv>=2000&&mv<=4000?(mv/1000).toFixed(3)+' V':'?';
+
+async function readBYD(){
+  for(const c of ['ATSP6','ATSH7E7','ATCRA7EF']) await send(c);
+  $('cells').innerHTML='';
+  $('note').textContent='ค่าทดลอง ให้เทียบกับแอป Car Scanner ก่อนเชื่อถือ';
+  for(let m=0;m<10;m++){
+    const base=0x016C+m*8, v=[];
+    for(let k=0;k<4;k++) v.push(await readDid(base+k));
+    const [lowNo,lowMv,highNo,highMv]=[num(v[0],1),num(v[1],2),num(v[2],1),num(v[3],2)];
+    $('cells').innerHTML+=`<div class="c">โมดูล ${m+1}<br>ต่ำ #${lowNo??'-'}<br>${volts(lowMv)}<br>สูง #${highNo??'-'}<br>${volts(highMv)}</div>`;
+  }
+}
+
+const run=f=>()=>f().catch(e=>log('ผิดพลาด: '+e.message));
+$('conn').onclick=run(connect);
+$('read').onclick=run(async()=>{$('volt').textContent=await send('ATRV')});
+$('send').onclick=run(async()=>{
+  const c=$('cmd').value.replace(/\s/g,'').toUpperCase();
+  // อนุญาตเฉพาะคำสั่งตั้งค่าอะแดปเตอร์และคำสั่งอ่าน
+  if(!/^(AT|01|03|07|09|21|22)/.test(c)) throw Error('อนุญาตเฉพาะคำสั่งอ่านค่า');
+  await send(c);
+});
+$('byd').onclick=run(readBYD);
+</script>
+</body>
+</html>
