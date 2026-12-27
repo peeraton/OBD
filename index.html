@@ -20,7 +20,7 @@ pre{background:#000;padding:10px;height:220px;overflow:auto;white-space:pre-wrap
 <h2>BYD Atto 3 Battery</h2>
 <button id="conn">เชื่อมต่อ Bluetooth</button>
 <button id="read">อ่านแรงดัน 12V</button>
-<button id="byd">อ่านเซลล์ต่ำสุด/สูงสุด (ทดลอง)</button>
+<button id="byd">อ่านแรงดัน/อุณหภูมิรายโมดูล (ทดลอง)</button>
 <div id="volt">-- V</div>
 <input id="cmd" placeholder="คำสั่ง เช่น 0100">
 <button id="send">ส่ง</button>
@@ -89,6 +89,8 @@ async function readDid(did){
 }
 // ค่าหลายไบต์เรียงแบบ little-endian
 const num=(b,n)=>b?b.slice(0,n).reduce((v,x,i)=>v+x*256**i,0):null;
+// อุณหภูมิ = ค่าดิบ - 40
+const temp=b=>b&&b[0]!==0xFF?(b[0]-40)+' °C':'?';
 const volts=mv=>mv>=2000&&mv<=4000?(mv/1000).toFixed(3)+' V':'?';
 
 async function readBYD(){
@@ -98,8 +100,9 @@ async function readBYD(){
   for(let m=0;m<10;m++){
     const base=0x016C+m*8, v=[];
     for(let k=0;k<4;k++) v.push(await readDid(base+k));
+    const high=temp(await readDid(base+5)), low=temp(await readDid(base+7));
     const [lowNo,lowMv,highNo,highMv]=[num(v[0],1),num(v[1],2),num(v[2],1),num(v[3],2)];
-    $('cells').innerHTML+=`<div class="c">โมดูล ${m+1}<br>ต่ำ #${lowNo??'-'}<br>${volts(lowMv)}<br>สูง #${highNo??'-'}<br>${volts(highMv)}</div>`;
+    $('cells').innerHTML+=`<div class="c">โมดูล ${m+1}<br>ต่ำ #${lowNo??'-'}<br>${volts(lowMv)}<br>สูง #${highNo??'-'}<br>${volts(highMv)}<br>ร้อนสุด ${high}<br>เย็นสุด ${low}</div>`;
   }
 }
 
